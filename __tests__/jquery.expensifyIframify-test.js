@@ -31,6 +31,7 @@ describe('expensifyIframify', () => {
     test('rejects messages from a listed origin that is not allowed to talk to this page', () => {
         sendMessage('https://cdn.plaid.com', 'iframeify:secureFrame:say☢{"msg":"hello"}');
         sendMessage('https://www.google.com', 'iframeify:secureFrame:say☢{"msg":"hello"}');
+        sendMessage('https://expensify.com', 'iframeify:secureFrame:say☢{"msg":"hello"}');
         expect(receivedMessages).toEqual([]);
     });
 
