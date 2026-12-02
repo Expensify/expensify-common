@@ -243,7 +243,7 @@ function replaceHtmlElements(html: string, tag: AttachmentTag, replacement: (att
         const name = match[2].toLowerCase();
         const isClosing = match[1] === '/';
         const isSelfClosing = html[end - 1] === '/';
-        
+
         // Track each kind of code tag separately so closing one does not close the other.
         const depthChange = isClosing ? -1 : Number(!isSelfClosing);
         if (name === 'code') {
