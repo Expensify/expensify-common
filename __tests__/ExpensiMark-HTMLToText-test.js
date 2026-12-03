@@ -218,3 +218,15 @@ test('Test replacement for attachment tags', () => {
     expect(parser.htmlToText(testString2)).toBe('[Attachment]');
     expect(parser.htmlToText(testString3)).toBe('[Attachment]');
 });
+
+test('Keeps escaped image markup in inline code and converts a real image', () => {
+    const html = '<code>&lt;img src=&quot;example.png&quot;&gt;</code> <img src="example.png" />';
+
+    expect(parser.htmlToText(html)).toBe('<img src="example.png"> [Attachment]');
+});
+
+test('Does not count an image inside a preformatted block as an attachment', () => {
+    const html = '<pre><img src="diagram.png" />Step one</pre><img src="preview.png" />';
+
+    expect(parser.htmlToText(html)).toBe('Step one\n[Attachment]');
+});

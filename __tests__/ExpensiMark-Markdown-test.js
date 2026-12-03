@@ -861,10 +861,22 @@ test('Mention report html to markdown', () => {
 });
 
 describe('Image tag conversion to markdown', () => {
+    test('Keeps escaped image markup in a code fence and converts a real image', () => {
+        const html = '<pre>&lt;img src=&quot;example.png&quot;&gt;</pre><br /><img src="example.png" alt="Example" />';
+
+        expect(parser.htmlToMarkdown(html)).toBe('```\n<img src="example.png">\n```\n\n![Example](example.png)');
+    });
+
     test('Image with alt attribute', () => {
         const testString = '<img src="https://example.com/image.png" alt="image" />';
         const resultString = '![image](https://example.com/image.png)';
         expect(parser.htmlToMarkdown(testString)).toBe(resultString);
+    });
+
+    test('Keeps a greater-than character in a quoted image description', () => {
+        const html = '<img src="example.png" alt=\'Budget > actual\' /> Caption';
+
+        expect(parser.htmlToMarkdown(html)).toBe('![Budget > actual](example.png) Caption');
     });
 
     test('Image without alt attribute', () => {

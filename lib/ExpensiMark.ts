@@ -89,6 +89,10 @@ type RuleWithProcess = CommonRule & {
 
 type Rule = RuleWithRegex | RuleWithProcess;
 
+type HtmlConversionRule = RuleWithRegex | {name: string; process: (html: string, extras: Extras) => string};
+type HtmlAttribute = TextRange & {value: string};
+type AttachmentTag = 'img' | 'video' | 'a';
+
 type ReplaceOptions = {
     extras?: Extras;
     filterRules?: string[];
@@ -161,6 +165,149 @@ function replaceTextWithExtras(text: string, regexp: RegExp, extras: Extras, rep
         return text.replace(regexp, (...args) => replacement(extras, ...args));
     }
     return text.replace(regexp, replacement);
+}
+
+/** Finds the end of a tag without treating angle brackets inside attribute values as tag boundaries. */
+function scanHtmlTagEnd(html: string, start: number): number {
+    let quote = '';
+    let index = start;
+    for (; index < html.length; index++) {
+        const character = html[index];
+        if (quote) {
+            if (character === quote) {
+                quote = '';
+            }
+        } else if (character === '"' || character === "'") {
+            quote = character;
+        } else if (character === '>' || character === '<') {
+            break;
+        }
+    }
+    return index;
+}
+
+function findHtmlAttribute(attributes: string, name: string): HtmlAttribute | undefined {
+    const attribute = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s"'<>]+))?/g;
+    for (const match of attributes.matchAll(attribute)) {
+        const value = match[2] ?? match[3];
+        if (match[1].toLowerCase() === name && value !== undefined) {
+            return {start: match.index, end: match.index + match[0].length, value};
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Reads the HTML from left to right and replaces elements with the chosen tag name.
+ * It skips elements inside `<code>` or `<pre>`.
+ * For each match, it passes only the attributes and content of that element to the replacement function.
+ */
+function replaceHtmlElements(html: string, tag: AttachmentTag, replacement: (attributes: string, content: string, start: number) => string | undefined, allowNestedContent = false): string {
+    const tagStart = /<(\/?)([a-z][\w:-]*)(?=[\s/>])|<!--/gi;
+    const output: string[] = [];
+    let outputStart = 0;
+    let codeDepth = 0;
+    let preDepth = 0;
+    let openingTag: {range: TextRange; attributes: string} | undefined;
+
+    const appendReplacement = (range: TextRange, attributes: string, content: string) => {
+        const result = replacement(attributes, content, range.start);
+        if (result === undefined) {
+            return;
+        }
+        output.push(html.slice(outputStart, range.start), result);
+        outputStart = range.end;
+    };
+
+    for (let match = tagStart.exec(html); match; match = tagStart.exec(html)) {
+        const start = match.index;
+        if (match[0] === '<!--') {
+            // Skip the whole comment so tags inside it do not affect the scan.
+            const end = html.indexOf('-->', tagStart.lastIndex);
+            if (end === -1) {
+                break;
+            }
+            tagStart.lastIndex = end + 3;
+            continue;
+        }
+
+        const attributesStart = tagStart.lastIndex;
+        const end = scanHtmlTagEnd(html, attributesStart);
+        if (html[end] !== '>') {
+            // Resume at the next possible tag or the end of the input.
+            tagStart.lastIndex = end;
+            continue;
+        }
+        tagStart.lastIndex = end + 1;
+
+        const name = match[2].toLowerCase();
+        const isClosing = match[1] === '/';
+        const isSelfClosing = html[end - 1] === '/';
+
+        // Track each kind of code tag separately so closing one does not close the other.
+        const depthChange = isClosing ? -1 : Number(!isSelfClosing);
+        if (name === 'code') {
+            codeDepth = Math.max(0, codeDepth + depthChange);
+        } else if (name === 'pre') {
+            preDepth = Math.max(0, preDepth + depthChange);
+        }
+        if (name !== tag || codeDepth > 0 || preDepth > 0) {
+            continue;
+        }
+
+        if (isClosing) {
+            if (openingTag) {
+                const {range, attributes} = openingTag;
+                const content = html.slice(range.end, start);
+                if (allowNestedContent || !/[<>]/.test(content)) {
+                    appendReplacement({start: range.start, end: end + 1}, attributes, content);
+                }
+                openingTag = undefined;
+            }
+        } else {
+            const range = {start, end: end + 1};
+            const attributes = html.slice(attributesStart, end);
+            if (tag === 'img') {
+                appendReplacement(range, attributes, '');
+            } else {
+                openingTag = isSelfClosing ? undefined : {range, attributes};
+            }
+        }
+    }
+
+    return output.length ? output.concat(html.slice(outputStart)).join('') : html;
+}
+
+function replaceMediaWithMarkdown(html: string, tag: 'img' | 'video', extras: Extras): string {
+    const {attrCachingFn} = resolveAttributeCache(extras);
+    return replaceHtmlElements(html, tag, (attributes, content) => {
+        const source = findHtmlAttribute(attributes, tag === 'img' ? 'src' : 'data-expensify-source');
+        if (!source || (tag === 'video' && /\s/.test(source.value))) {
+            return undefined;
+        }
+
+        const extraAttributes = attributes.slice(source.end);
+        if (tag === 'video') {
+            if (extraAttributes && typeof attrCachingFn === 'function') {
+                attrCachingFn(source.value, extraAttributes);
+            }
+            return content ? `![${content}](${source.value})` : `!(${source.value})`;
+        }
+
+        const alt = findHtmlAttribute(extraAttributes, 'alt');
+        if (extraAttributes && typeof attrCachingFn === 'function') {
+            const cachedAttributes = (alt ? extraAttributes.slice(0, alt.start) + extraAttributes.slice(alt.end) : extraAttributes).trim();
+            attrCachingFn(source.value, cachedAttributes.endsWith('/') ? cachedAttributes.slice(0, -1).trimEnd() : cachedAttributes);
+        }
+        return alt?.value ? `![${alt.value}](${source.value})` : `!(${source.value})`;
+    });
+}
+
+function replaceAttachmentsWithText(html: string, tag: AttachmentTag): string {
+    return replaceHtmlElements(html, tag, (attributes) => {
+        const source = findHtmlAttribute(attributes, tag === 'img' ? 'src' : 'data-expensify-source');
+        return source && (tag === 'img' || !/\s/.test(source.value)) ? '[Attachment]' : undefined;
+    });
 }
 
 /**
@@ -1096,16 +1243,16 @@ export default class ExpensiMark {
     rules: Rule[];
 
     /**
-     * The list of regex replacements to do on a HTML comment for converting it to markdown.
+     * The rules for converting an HTML comment to markdown.
      * Order of rules is important
      */
-    htmlToMarkdownRules: RuleWithRegex[];
+    htmlToMarkdownRules: HtmlConversionRule[];
 
     /**
      * The list of rules to covert the HTML to text.
      * Order of rules is important
      */
-    htmlToTextRules: RuleWithRegex[];
+    htmlToTextRules: HtmlConversionRule[];
 
     /**
      * The list of rules that we have to exclude in shouldKeepWhitespaceRules list.
@@ -1550,7 +1697,7 @@ export default class ExpensiMark {
         ];
 
         /**
-         * The list of regex replacements to do on a HTML comment for converting it to markdown.
+         * The rules for converting an HTML comment to markdown.
          * Order of rules is important
          */
         this.htmlToMarkdownRules = [
@@ -1680,6 +1827,44 @@ export default class ExpensiMark {
                     return `<blockquote>${resultString}</blockquote>`;
                 },
             },
+            // Convert links and media while the code tags still mark their boundaries.
+            {
+                name: 'anchor',
+                process: (html) =>
+                    replaceHtmlElements(
+                        html,
+                        'a',
+                        (attributes, label, start) => {
+                            const href = findHtmlAttribute(attributes, 'href')?.value;
+                            if (href === undefined) {
+                                return undefined;
+                            }
+
+                            const email = href.startsWith('mailto:') ? href.slice(7) : '';
+                            if (email === label) {
+                                return email;
+                            }
+
+                            // Keep autolinks bare inside an incomplete Markdown link.
+                            if (html.endsWith('](', start) && (href === label || href === `https://${label}`)) {
+                                return label;
+                            }
+
+                            return `[${label}](${email || href})`;
+                        },
+                        true,
+                    ),
+            },
+
+            {
+                name: 'image',
+                process: (html, extras) => replaceMediaWithMarkdown(html, 'img', extras),
+            },
+
+            {
+                name: 'video',
+                process: (html, extras) => replaceMediaWithMarkdown(html, 'video', extras),
+            },
             {
                 name: 'inlineCodeBlock',
                 regex: /<(code)(?:"[^"]*"|'[^']*'|[^'">])*>(.*?)<\/\1>(?![^<]*(<\/pre>|<\/code>))/gi,
@@ -1689,86 +1874,6 @@ export default class ExpensiMark {
                 name: 'codeFence',
                 regex: /<(pre)(?:"[^"]*"|'[^']*'|[^'">])*>([\s\S]*?)(\n?)<\/\1>(?![^<]*(<\/pre>|<\/code>))/gi,
                 replacement: (_extras, _match, _g1, g2) => `\`\`\`\n${g2}\n\`\`\``,
-            },
-            {
-                name: 'anchor',
-                regex: /(\]\()?<(a)[^><]*href\s*=\s*(['"])(.*?)\3(?:".*?"|'.*?'|[^'"><])*>([\s\S]*?)<\/\2>(?![^<]*(<\/pre>|<\/code>))/gi,
-                replacement: (_extras, _match, g1, _g2, _g3, g4, g5) => {
-                    const incompleteLinkStart = g1 ?? '';
-                    const email = g4.startsWith('mailto:') ? g4.slice(7) : '';
-                    if (email === g5) {
-                        return `${incompleteLinkStart}${email}`;
-                    }
-
-                    // An autolinked URL right after an incomplete link's `](` has to stay bare, or the link nests a copy of it
-                    if (incompleteLinkStart && (g4 === g5 || g4 === `https://${g5}`)) {
-                        return `${incompleteLinkStart}${g5}`;
-                    }
-                    return `${incompleteLinkStart}[${g5}](${email || g4})`;
-                },
-            },
-
-            {
-                name: 'image',
-                regex: /<img[^><]*src\s*=\s*(['"])(.*?)\1(.*?)>(?![^<][\s\S]*?(<\/pre>|<\/code>))/gi,
-                /**
-                 * @param extras - The extras object
-                 * @param _match - The full match
-                 * @param _g1 - The first capture group (the quote)
-                 * @param imgSource - The second capture group - src attribute value
-                 * @param imgAttrs - The third capture group - any attributes after src
-                 * @returns The markdown image tag
-                 */
-                replacement: (extras, _match, _g1, imgSource, imgAttrs) => {
-                    // Extract alt attribute from imgAttrs
-                    let altText = '';
-                    const altRegex = /alt\s*=\s*(['"])(.*?)\1/i;
-                    const altMatch = imgAttrs.match(altRegex);
-                    const attrCachingFn = resolveAttributeCache(extras).attrCachingFn;
-                    let attributes = imgAttrs;
-                    if (altMatch) {
-                        altText = altMatch[2];
-                        // Remove the alt attribute from imgAttrs
-                        attributes = attributes.replace(altRegex, '');
-                    }
-                    // Remove trailing slash and extra whitespace
-                    attributes = attributes.replace(/\s*\/\s*$/, '').trim();
-                    // Cache attributes without alt and trailing slash
-                    if (imgAttrs && attrCachingFn && typeof attrCachingFn === 'function') {
-                        attrCachingFn(imgSource, attributes);
-                    }
-                    // Return the markdown image tag
-                    if (altText) {
-                        return `![${altText}](${imgSource})`;
-                    }
-                    return `!(${imgSource})`;
-                },
-            },
-
-            {
-                name: 'video',
-                regex: /<video[^><]*data-expensify-source\s*=\s*(['"])(\S*?)\1(.*?)>([^><]*)<\/video>*(?![^<][\s\S]*?(<\/pre>|<\/code>))/gi,
-                /**
-                 * @param extras - The extras object
-                 * @param match The full match
-                 * @param _g1 The first capture group
-                 * @param videoSource - the second capture group - video source (video URL)
-                 * @param videoAttrs - the third capture group - video attributes (data-expensify-width, data-expensify-height, etc...)
-                 * @param videoName - the fourth capture group will be the video file name (the text between opening and closing video tags)
-                 * @returns The markdown video tag
-                 */
-                replacement: (extras, _match, _g1, videoSource, videoAttrs, videoName) => {
-                    const attrCachingFn = resolveAttributeCache(extras).attrCachingFn;
-
-                    if (videoAttrs && attrCachingFn && typeof attrCachingFn === 'function') {
-                        attrCachingFn(videoSource, videoAttrs);
-                    }
-                    if (videoName) {
-                        return `![${videoName}](${videoSource})`;
-                    }
-
-                    return `!(${videoSource})`;
-                },
             },
 
             {
@@ -1817,6 +1922,25 @@ export default class ExpensiMark {
                 replacement: '\n',
             },
             {
+                name: 'removeStyle',
+                regex: /<style>.*?<\/style>/gi,
+                replacement: '',
+            },
+
+            // Convert attachments before the whitespace rules remove the <pre> boundaries.
+            {
+                name: 'image',
+                process: (html) => replaceAttachmentsWithText(html, 'img'),
+            },
+            {
+                name: 'video',
+                process: (html) => replaceAttachmentsWithText(html, 'video'),
+            },
+            {
+                name: 'otherAttachments',
+                process: (html) => replaceAttachmentsWithText(html, 'a'),
+            },
+            {
                 name: 'blockquoteWrapHeadingOpen',
                 regex: /<blockquote><h1>/gi,
                 replacement: '<blockquote>',
@@ -1837,29 +1961,9 @@ export default class ExpensiMark {
                 replacement: '\n$2',
             },
             {
-                name: 'removeStyle',
-                regex: /<style>.*?<\/style>/gi,
-                replacement: '',
-            },
-            {
-                name: 'image',
-                regex: /<img[^><]*src\s*=\s*(['"])(.*?)\1(?:[^><]*alt\s*=\s*(['"])(.*?)\3)?[^><]*>*(?![^<][\s\S]*?(<\/pre>|<\/code>))/gi,
-                replacement: '[Attachment]',
-            },
-            {
-                name: 'video',
-                regex: /<video[^><]*data-expensify-source\s*=\s*(['"])(\S*?)\1(.*?)>([^><]*)<\/video>*(?![^<][\s\S]*?(<\/pre>|<\/code>))/gi,
-                replacement: '[Attachment]',
-            },
-            {
                 name: 'victoryChart',
                 regex: /<VictoryChart\b[^>]*\/>|<VictoryChart\b[^>]*>[\s\S]*?<\/VictoryChart>/gi,
                 replacement: '[chart]',
-            },
-            {
-                name: 'otherAttachments',
-                regex: /<a[^><]*data-expensify-source\s*=\s*(['"])(\S*?)\1(.*?)>([^><]*)<\/a>*(?![^<][\s\S]*?(<\/pre>|<\/code>))/gi,
-                replacement: '[Attachment]',
             },
             {
                 name: 'reportMentions',
@@ -2266,17 +2370,18 @@ export default class ExpensiMark {
         const {text: textWithPlaceholders, tags: victoryChartTags} = extractVictoryChartTags(generatedMarkdown);
         generatedMarkdown = textWithPlaceholders;
 
-        const processRule = (rule: RuleWithRegex) => {
+        for (const rule of this.htmlToMarkdownRules) {
+            if ('process' in rule) {
+                generatedMarkdown = rule.process(generatedMarkdown, extras);
+                continue;
+            }
+
             // Pre-processes input HTML before applying regex
             if (rule.pre) {
                 generatedMarkdown = rule.pre(generatedMarkdown);
             }
 
             generatedMarkdown = replaceTextWithExtras(generatedMarkdown, rule.regex, extras, rule.replacement);
-        };
-
-        for (const rule of this.htmlToMarkdownRules) {
-            processRule(rule);
         }
         const decoded = Str.htmlDecode(replaceBlockElementWithNewLine(generatedMarkdown));
         return restoreVictoryChartTags(decoded, victoryChartTags);
@@ -2287,12 +2392,8 @@ export default class ExpensiMark {
      */
     htmlToText(htmlString: string, extras: Extras = EXTRAS_DEFAULT): string {
         let replacedText = htmlString;
-        const processRule = (rule: RuleWithRegex) => {
-            replacedText = replaceTextWithExtras(replacedText, rule.regex, extras, rule.replacement);
-        };
-
         for (const rule of this.htmlToTextRules) {
-            processRule(rule);
+            replacedText = 'process' in rule ? rule.process(replacedText, extras) : replaceTextWithExtras(replacedText, rule.regex, extras, rule.replacement);
         }
 
         // Unescaping because the text is escaped in 'replace' function
