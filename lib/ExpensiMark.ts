@@ -996,7 +996,7 @@ function replaceBlockElementWithNewLine(htmlString: string): string {
             '<blockquote>> ',
         )
         .split(
-            /<div.*?>|<\/div>|<comment.*?>|\n<\/comment>|<\/comment>|<h1>|<\/h1>|<h2>|<\/h2>|<h3>|<\/h3>|<h4>|<\/h4>|<h5>|<\/h5>|<h6>|<\/h6>|<p>|<\/p>|<li>|<\/li>|<blockquote>|<\/blockquote>/,
+            /<div.*?>|<\/div>|<comment.*?>|\n<\/comment>|<\/comment>|<h1>|<\/h1>|<h2>|<\/h2>|<h3>|<\/h3>|<h4>|<\/h4>|<h5>|<\/h5>|<h6>|<\/h6>|<p>|<\/p>|<li>|<\/li>|<blockquote>|<\/blockquote>/i,
         );
     const stripHTML = (text: string) => Str.stripHTML(text);
     splitText = splitText.map(stripHTML);
@@ -1701,6 +1701,13 @@ export default class ExpensiMark {
          * Order of rules is important
          */
         this.htmlToMarkdownRules = [
+            {
+                name: 'blockWhitespace',
+                // Safari includes source newlines between blocks. Remove them before <br> conversion,
+                // so block boundaries are counted once while explicit breaks and code stay unchanged.
+                regex: /<(pre|code)\b(?:"[^"]*"|'[^']*'|[^'">])*>[\s\S]*?<\/\1>|<[a-z][\w:-]*(?:"[^"]*"|'[^']*'|[^'">])*>|(<\/(?:div|comment|h[1-6]|p|li|blockquote)>)[\t\n\f\r ]+(?=<(?:div|comment|h[1-6]|p|li|blockquote)[\t\n\f\r />])/gi,
+                replacement: (_extras, match, _codeTag, closingBlockTag) => closingBlockTag ?? match,
+            },
             // Used to Exclude tags
             {
                 name: 'replacepre',
