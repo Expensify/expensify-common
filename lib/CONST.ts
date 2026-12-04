@@ -922,6 +922,7 @@ const CONST = {
         ADD_DELEGATE: 'add_delegate',
         UPDATE_DELEGATE: 'update_delegate',
         CHANGE_PRIMARY_LOGIN: 'change_primary_login',
+        CHANGE_ALERT_LOGIN: 'change_alert_login',
     },
 
     EXPENSIFY_CARD: {
