@@ -5,8 +5,8 @@
 import $ from 'jquery';
 import Iframify from '../lib/jquery.expensifyIframify';
 
-function sendMessage(origin, data) {
-    window.dispatchEvent(new MessageEvent('message', {origin, data}));
+function sendMessage(origin, data, source = document.getElementById('secureFrame').contentWindow) {
+    window.dispatchEvent(new MessageEvent('message', {origin, data, source}));
 }
 
 describe('expensifyIframify on the secure host', () => {
