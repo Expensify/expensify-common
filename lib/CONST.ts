@@ -924,6 +924,9 @@ const CONST = {
         CHANGE_PRIMARY_LOGIN: 'change_primary_login',
         CHANGE_ALERT_LOGIN: 'change_alert_login',
         CAN_CLOSE_ACCOUNT: 'can_close_account',
+        CLOSE_ACCOUNT: 'close_account',
+        CAN_ADD_LOGIN: 'can_add_login',
+        ADD_LOGIN: 'add_login',
     },
 
     EXPENSIFY_CARD: {
