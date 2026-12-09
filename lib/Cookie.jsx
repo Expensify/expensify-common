@@ -31,9 +31,6 @@ const CONST = {
      */
     MOBILE_APP_VERSION: 'appversion',
 
-    /**
-     * Two-Factor Auth device token
-     */
 };
 
 /**
