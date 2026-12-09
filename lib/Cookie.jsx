@@ -34,7 +34,6 @@ const CONST = {
     /**
      * Two-Factor Auth device token
      */
-    TWO_FACTOR_DEVICE_TOKEN: 'stashedTwoFactorLogin',
 };
 
 /**
