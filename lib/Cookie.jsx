@@ -30,7 +30,6 @@ const CONST = {
      * Cookie set that denotes a mobile request
      */
     MOBILE_APP_VERSION: 'appversion',
-
 };
 
 /**
