@@ -30,11 +30,6 @@ const CONST = {
      * Cookie set that denotes a mobile request
      */
     MOBILE_APP_VERSION: 'appversion',
-
-    /**
-     * Two-Factor Auth device token
-     */
-    TWO_FACTOR_DEVICE_TOKEN: 'stashedTwoFactorLogin',
 };
 
 /**
