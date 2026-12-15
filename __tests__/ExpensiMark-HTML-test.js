@@ -3296,6 +3296,79 @@ describe('Video markdown conversion to html tag', () => {
 });
 
 describe('Image markdown conversion to html tag', () => {
+    describe('Images next to other markdown', () => {
+        const link = (href, content) => `<a href="${href}" target="_blank" rel="noreferrer noopener">${content}</a>`;
+
+        test.each([
+            [
+                'linked image whose URL has a query string',
+                '[![test](https://example.com/image.png?w=1)](https://example.com/page)',
+                link('https://example.com/page', '<img src="https://example.com/image.png?w=1" alt="test" />'),
+            ],
+            [
+                'linked image whose URL has a fragment',
+                '[![test](https://example.com/image.png#top)](https://example.com/page)',
+                link('https://example.com/page', '<img src="https://example.com/image.png#top" alt="test" />'),
+            ],
+            [
+                'linked image whose link has parentheses',
+                '[![test](https://example.com/image.png?w=1)](https://example.com/page(2))',
+                link('https://example.com/page(2)', '<img src="https://example.com/image.png?w=1" alt="test" />'),
+            ],
+            [
+                'linked image whose query string has balanced parentheses and brackets',
+                '[![test](https://example.com/image.png?w=(1)&f[]=2)](https://example.com/page)',
+                link('https://example.com/page', '<img src="https://example.com/image.png?w=(1)&amp;f[]=2" alt="test" />'),
+            ],
+            [
+                'adjacent images without a query string',
+                '!(https://example.com/1.png)!(https://example.com/2.png)',
+                '<img src="https://example.com/1.png" /><img src="https://example.com/2.png" />',
+            ],
+            [
+                'adjacent images with a query string',
+                '![a](https://example.com/1.png?w=1)![b](https://example.com/2.png?w=2)',
+                '<img src="https://example.com/1.png?w=1" alt="a" /><img src="https://example.com/2.png?w=2" alt="b" />',
+            ],
+            [
+                'image followed by a link',
+                '![test](https://example.com/image.png?w=1)[page](https://example.com/page)',
+                `<img src="https://example.com/image.png?w=1" alt="test" />${link('https://example.com/page', 'page')}`,
+            ],
+            [
+                'image followed by a video',
+                '![image](https://example.com/image.png?w=1)![video](https://example.com/video.mp4)',
+                '<img src="https://example.com/image.png?w=1" alt="image" /><video data-expensify-source="https://example.com/video.mp4" >video</video>',
+            ],
+            [
+                'adjacent videos',
+                '![a](https://example.com/1.mp4)![b](https://example.com/2.mp4)',
+                '<video data-expensify-source="https://example.com/1.mp4" >a</video><video data-expensify-source="https://example.com/2.mp4" >b</video>',
+            ],
+        ])('%s', (_name, testString, resultString) => {
+            expect(parser.replace(testString)).toBe(resultString);
+        });
+
+        test('raw data attributes contain only the URL of each linked image', () => {
+            const testString = '[!(https://example.com/1.png?w=1)](https://example.com/a)[!(https://example.com/2.png?w=2)](https://example.com/b)';
+            const rawLink = (href, content) => `<a href="${href}" data-raw-href="${href}" data-link-variant="labeled" target="_blank" rel="noreferrer noopener">${content}</a>`;
+            const rawImage = (src) => `<img src="${src}" data-raw-href="${src}" data-link-variant="auto" />`;
+            expect(parser.replace(testString, {shouldKeepRawInput: true})).toBe(
+                rawLink('https://example.com/a', rawImage('https://example.com/1.png?w=1')) + rawLink('https://example.com/b', rawImage('https://example.com/2.png?w=2')),
+            );
+        });
+
+        test('pasted receipt with adjacent linked images keeps every image and link', () => {
+            const html =
+                '<a href="https://example.com/receipt?rating=positive"><img src="https://example.com/good.png?width=168&canvas=168,168" alt=""></a>' +
+                '<a href="https://example.com/receipt?rating=negative"><img src="https://example.com/bad.png?width=168&canvas=168,168" alt=""></a>';
+            expect(parser.replace(parser.htmlToMarkdown(html))).toBe(
+                link('https://example.com/receipt?rating=positive', '<img src="https://example.com/good.png?width=168&amp;canvas=168,168" />') +
+                    link('https://example.com/receipt?rating=negative', '<img src="https://example.com/bad.png?width=168&amp;canvas=168,168" />'),
+            );
+        });
+    });
+
     test('Single image with alt text', () => {
         const testString = '![test](https://example.com/image.png)';
         const resultString = '<img src="https://example.com/image.png" alt="test" />';

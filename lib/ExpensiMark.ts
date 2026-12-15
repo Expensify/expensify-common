@@ -61,7 +61,7 @@ const PROTECTED_TAG_NAMES = new Set(['a', 'code', 'pre', 'video']);
 
 type ReplacementFn = (extras: Extras, ...matches: string[]) => string;
 type Replacement = ReplacementFn | string;
-type ProcessFn = (textToProcess: string, replacement: Replacement, shouldKeepRawInput: boolean, shouldEscapeText: boolean) => string;
+type ProcessFn = (textToProcess: string, replacement: Replacement, shouldKeepRawInput: boolean, shouldEscapeText: boolean, extras: Extras) => string;
 type TextRange = {start: number; end: number};
 type UrlCandidate = TextRange;
 type HostnameAnalysis = {isValid: boolean; validHostnamePrefixEnd?: number};
@@ -604,6 +604,46 @@ function findUrlEndBeforeUnmatchedParenthesis(text: string, start: number, end: 
         }
     }
     return end;
+}
+
+/**
+ * Replaces Markdown images or videos, ending each one at its own closing parenthesis.
+ * URLs can contain `)`, `[`, `]` and `!`, so the greedy URL pattern can run into the Markdown that follows, as in `[![alt](image?w=1)](link)`.
+ *
+ * @param text - Text containing the Markdown media.
+ * @param regex - Global pattern whose first group is the media name and second group is the media URL.
+ * @param extras - Extras passed to the replacement.
+ * @param replacement - The replacement applied to each image or video.
+ * @returns The text with the media replaced.
+ */
+function replaceMarkdownMedia(text: string, regex: RegExp, extras: Extras, replacement: ReplacementFn): string {
+    const mediaRegex = regex;
+    const output: string[] = [];
+    let outputStart = 0;
+
+    mediaRegex.lastIndex = 0;
+    for (let match = mediaRegex.exec(text); match; match = mediaRegex.exec(text)) {
+        const start = match.index;
+        const source = match[2];
+        const sourceEnd = findUrlEndBeforeUnmatchedParenthesis(source, 0, source.length);
+        let media: RegExpExecArray | null = match;
+        if (sourceEnd < source.length) {
+            const mediaText = match[0].slice(0, match[0].length - (source.length - sourceEnd));
+            // The shorter text may no longer be valid media, e.g. an image followed by a video also matches the video pattern.
+            mediaRegex.lastIndex = 0;
+            media = mediaRegex.exec(mediaText);
+            if (media?.[0] !== mediaText) {
+                media = null;
+            }
+            mediaRegex.lastIndex = start + mediaText.length;
+        }
+        if (media) {
+            output.push(text.slice(outputStart, start), replacement(extras, ...media));
+            outputStart = start + media[0].length;
+        }
+    }
+
+    return output.length > 0 ? output.concat(text.slice(outputStart)).join('') : text;
 }
 
 /**
@@ -1325,7 +1365,8 @@ export default class ExpensiMark {
              */
             {
                 name: 'video',
-                regex: MARKDOWN_VIDEO_REGEX,
+                process: (textToProcess, replacement, _shouldKeepRawInput, _shouldEscapeText, extras) =>
+                    replaceMarkdownMedia(textToProcess, MARKDOWN_VIDEO_REGEX, extras, replacement as ReplacementFn),
                 /**
                  * @param extras - The extras object
                  * @param videoName - The first capture group - video name
@@ -1422,7 +1463,8 @@ export default class ExpensiMark {
              */
             {
                 name: 'image',
-                regex: MARKDOWN_IMAGE_REGEX,
+                process: (textToProcess, replacement, _shouldKeepRawInput, _shouldEscapeText, extras) =>
+                    replaceMarkdownMedia(textToProcess, MARKDOWN_IMAGE_REGEX, extras, replacement as ReplacementFn),
                 replacement: (extras, _match, imgAlt, imgSource) => {
                     const attrCache = resolveAttributeCache(extras).attrCache;
                     const extraAttrs = attrCache && attrCache[imgSource];
@@ -2091,7 +2133,7 @@ export default class ExpensiMark {
 
             const replacement = shouldKeepRawInput && rule.rawInputReplacement ? rule.rawInputReplacement : rule.replacement;
             if ('process' in rule) {
-                replacedText = rule.process(replacedText, replacement, shouldKeepRawInput, shouldEscapeText);
+                replacedText = rule.process(replacedText, replacement, shouldKeepRawInput, shouldEscapeText, extras);
             } else {
                 replacedText = replaceTextWithExtras(replacedText, rule.regex, extras, replacement);
             }
