@@ -927,6 +927,7 @@ const CONST = {
         CLOSE_ACCOUNT: 'close_account',
         CAN_ADD_LOGIN: 'can_add_login',
         ADD_LOGIN: 'add_login',
+        MERGE_ACCOUNT: 'merge_account',
     },
 
     EXPENSIFY_CARD: {
