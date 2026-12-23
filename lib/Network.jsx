@@ -3,10 +3,11 @@ import * as Utils from './utils';
 
 /**
  * @param {String} endpoint
+ * @param {() => Record<string, string>} [getHeaders] returns the headers to add to each POST and keepalive request
  *
  * @returns {Object}
  */
-export default function Network(endpoint) {
+export default function Network(endpoint, getHeaders) {
     // A flag that turns true when the user navigates away
     let isNavigatingAway = false;
 
@@ -56,6 +57,9 @@ export default function Network(endpoint) {
                 type: 'POST',
                 data: parameters,
             };
+            if (getHeaders) {
+                settings.headers = getHeaders();
+            }
             const formData = new FormData();
             let shouldUseFormData = false;
 
@@ -101,6 +105,9 @@ export default function Network(endpoint) {
                 keepalive: true,
                 credentials: 'same-origin',
             };
+            if (getHeaders) {
+                settings.headers = getHeaders();
+            }
             const url = getRequestURL(parameters);
 
             // Add our data as form data
