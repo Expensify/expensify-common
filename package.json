@@ -245,8 +245,8 @@
   ],
   "scripts": {
     "grunt": "grunt",
-    "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.build.json && cp ./lib/*.d.ts ./dist && tsc -p tsconfig.esm.json && cp ./lib/esm-package.json ./dist/esm/package.json && node ./scripts/generate-package-exports.mjs",
+    "typecheck": "tsrs --noEmit",
+    "build": "tsrs -p tsconfig.build.json && cp ./lib/*.d.ts ./dist && tsrs -p tsconfig.esm.json && cp ./lib/esm-package.json ./dist/esm/package.json && node ./scripts/generate-package-exports.mjs",
     "test": "jest",
     "lint": "eslint lib/ __tests__/ scripts/",
     "prettier": "prettier --write lib/ __tests__/",
@@ -313,6 +313,7 @@
     "jit-grunt": "^0.10.0",
     "prettier": "^3.3.3",
     "type-fest": "5.7.0",
+    "tsrs": "7.1.0",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.61.0"
   },
