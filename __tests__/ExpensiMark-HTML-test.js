@@ -3410,6 +3410,17 @@ describe('Image markdown conversion to html tag', () => {
 });
 
 describe('room mentions', () => {
+    test('keeps base-62 report IDs in copied titles separate from room mentions', () => {
+        // Given invoice, bill and custom titles alongside a room whose name resembles a report ID
+        const testString = 'Invoice #R00SK9Qpc9BY, Bill #R00SK9Qpc9BZ and Acme #R00SK9Qpc9Ba in #r00sk9qpc9by';
+
+        // When the message is converted to HTML
+        const result = parser.replace(testString);
+
+        // Then only the lowercase room name becomes a mention
+        expect(result).toBe('Invoice #R00SK9Qpc9BY, Bill #R00SK9Qpc9BZ and Acme #R00SK9Qpc9Ba in <mention-report>#r00sk9qpc9by</mention-report>');
+    });
+
     test('simple room mention', () => {
         const testString = '#room';
         const resultString = '<mention-report>#room</mention-report>';

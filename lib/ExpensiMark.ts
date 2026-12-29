@@ -1485,8 +1485,14 @@ export default class ExpensiMark {
              */
             {
                 name: 'reportMentions',
-                regex: /(?<=^[*~_:]?|[ \n][*~_:]?|[:#])(#[\p{Ll}0-9-]{1,99})(?![^<]*(?:<\/pre>|<\/code>|<\/a>))/gimu,
-                replacement: '<mention-report>$1</mention-report>',
+                regex: /(?<=^[*~_:]?|[ \n][*~_:]?|[:#])#[\p{Ll}0-9-]{1,99}(?![^<]*(?:<\/pre>|<\/code>|<\/a>))/gimu,
+                replacement: (_extras, match) => {
+                    // Only uppercase R identifies a base-62 report ID. A lowercase r can start a valid room name.
+                    if (/^#R[A-Za-z0-9]{11}$/.test(match)) {
+                        return match;
+                    }
+                    return `<mention-report>${match}</mention-report>`;
+                },
             },
 
             /**
