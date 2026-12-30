@@ -642,6 +642,85 @@ test('Map html paragraph to newline', () => {
     expect(parser.htmlToMarkdown(testString)).toBe(resultString);
 });
 
+describe('Block boundaries in pasted HTML', () => {
+    test.each(['\n', '\r\n', '\n    ', '\n\n'])('ignores source whitespace %j between Safari paragraphs', (separator) => {
+        // Given Safari paragraphs separated by source whitespace, not intentional blank lines.
+        const html = [
+            '<p style="margin: 0;"><span>Line one :tada:</span></p>',
+            '<p style="margin: 0;"><span>:+1: line two</span></p>',
+            '<p style="margin: 0;"><span>line three</span></p>',
+        ].join(separator);
+
+        // When the complete HTML is converted, including the styled paragraph tags.
+        const markdown = parser.htmlToMarkdown(html);
+
+        // Then each paragraph boundary produces one line break, without adding empty lines.
+        expect(markdown).toBe('Line one :tada:\n:+1: line two\nline three');
+    });
+
+    test.each(['p', 'div', 'h2', 'h3', 'h4', 'h5', 'h6'])('ignores source newlines between <%s> blocks', (tag) => {
+        // Given adjacent blocks with an HTML source newline between them.
+        const html = `<${tag}>First</${tag}>\n<${tag}>Second</${tag}>`;
+
+        // When their block boundaries are converted to Markdown line breaks.
+        const markdown = parser.htmlToMarkdown(html);
+
+        // Then the source newline does not duplicate the block separator.
+        expect(markdown).toBe('First\nSecond');
+    });
+
+    test.each([
+        ['compact paragraphs', '<p>First</p><p>Second</p>', 'First\nSecond'],
+        ['uppercase paragraphs', '<P>First</P>\n<P>Second</P>', 'First\nSecond'],
+        ['uppercase divs', '<DIV>First</DIV>\n<DIV>Second</DIV>', 'First\nSecond'],
+        ['Chrome line breaks', 'First<br>Second<br>Third', 'First\nSecond\nThird'],
+        ['consecutive line breaks', 'First<br /><br />Second', 'First\n\nSecond'],
+        ['an explicit break between paragraphs', '<p>First</p><br /><p>Second</p>', 'First\n\nSecond'],
+        ['an empty paragraph with a break', '<p>First</p>\n<p><br /></p>\n<p>Second</p>', 'First\n\nSecond'],
+        ['multiple empty paragraphs', '<p>First</p>\n<p><br /></p>\n<p><br /></p>\n<p>Second</p>', 'First\n\n\nSecond'],
+        ['a paragraph containing a nonbreaking space', '<p>First</p>\n<p>&nbsp;</p>\n<p>Second</p>', 'First\n\u00a0\nSecond'],
+        ['a break inside a paragraph', '<p>First<br />Second</p>\n<p>Third</p>', 'First\nSecond\nThird'],
+        ['a break at the end of a paragraph', '<p>First<br /></p>\n<p>Second</p>', 'First\nSecond'],
+        ['blank lines inside paragraph text', '<p>First\n\nSecond</p>\n<p>Third</p>', 'First\n\nSecond\nThird'],
+        ['inline spacing', '<p><span>First</span> <span>Second</span></p>\n<p>Third</p>', 'First Second\nThird'],
+        ['bold and italic formatting', '<p><b>First</b></p>\n<p><i>Second</i></p>', '*First*\n_Second_'],
+        ['a link', '<p><a href="https://example.com">First</a></p>\n<p>Second</p>', '[First](https://example.com)\nSecond'],
+        ['inline code', '<p><code>First</code></p>\n<p>Second</p>', '`First`\nSecond'],
+        ['ordinary images', '<p>First<img src="https://example.com/image.png" alt="Photo"></p>\n<p>Second</p>', 'First![Photo](https://example.com/image.png)\nSecond'],
+        ['different block tags', '<p>First</p>\n<div>Second</div>', 'First\nSecond'],
+        ['headings', '<h1>First</h1>\n<h1>Second</h1>', '# First\n# Second'],
+        ['blockquotes', '<blockquote>First</blockquote>\n<blockquote>Second</blockquote>', '> First\n> Second'],
+        ['explicit breaks between blockquotes', '<blockquote>First</blockquote><br /><blockquote>Second</blockquote>', '> First\n\n> Second'],
+        ['code block newlines', '<pre>First\n\nSecond</pre>', '```\nFirst\n\nSecond\n```'],
+        ['existing paragraph handling inside code blocks', '<pre><p>First</p>\n<p>Second</p></pre>', '```\nFirst\n\nSecond\n\n```'],
+        ['existing paragraph handling inside code tags', '<code><p>First</p>\n<p>Second</p></code>', 'First\n\nSecond'],
+        ['escaped paragraph tags in code', '<pre>&lt;p&gt;First&lt;/p&gt;\n&lt;p&gt;Second&lt;/p&gt;</pre>', '```\n<p>First</p>\n<p>Second</p>\n```'],
+        ['whitespace between inline elements', '<span>First</span>\n<span>Second</span>', 'First\nSecond'],
+        ['list items', '<ul><li>First</li>\n<li>Second</li></ul>', '  First\n  Second'],
+        ['plain text newlines', 'First\n\nSecond', 'First\n\nSecond'],
+    ])('preserves %s', (_description, html, expected) => {
+        // Given content whose explicit breaks, spacing, and formatting must survive the paste.
+        // When the complete HTML is converted rather than testing only the block helper.
+        const markdown = parser.htmlToMarkdown(html);
+
+        // Then only source whitespace between blocks is ignored, not meaningful content.
+        expect(markdown).toBe(expected);
+    });
+
+    test('does not remove whitespace inside image attributes', () => {
+        // Given an image attribute containing text that looks like paragraph boundaries.
+        const attributes = 'src="https://example.com/image.png" alt="Photo" title="</p>\n<p>"';
+        const mediaAttributeCachingFn = jest.fn();
+
+        // When the image is converted along with paragraphs separated by source whitespace.
+        const markdown = parser.htmlToMarkdown(`<p>First<img ${attributes}></p>\n<p>Second</p>`, {mediaAttributeCachingFn});
+
+        // Then paragraph spacing is corrected without changing the cached image attributes.
+        expect(markdown).toBe('First![Photo](https://example.com/image.png)\nSecond');
+        expect(mediaAttributeCachingFn).toHaveBeenCalledWith('https://example.com/image.png', expect.stringContaining('title="</p>\n<p>"'));
+    });
+});
+
 test('Map html paragraph with <br/> to newline', () => {
     const testString = '<p>This is a HTML paragraph</p><br/><p>This is an another HTML paragraph</p>';
     const resultString = 'This is a HTML paragraph\n\nThis is an another HTML paragraph';
@@ -1028,6 +1107,7 @@ describe('Tag names starting with common charaters', () => {
 });
 
 test('Test long HTML header', () => {
+    // Given a Word document with a large header and source newlines between paragraphs.
     const testStringDoc = `
 <html xmlns:o="urn:schemas-microsoft-com:office:office"
 xmlns:w="urn:schemas-microsoft-com:office:word"
@@ -1781,9 +1861,13 @@ div.WordSection1
 
 </html>
     `;
-    const resultString = '\n\nNormal text *body text*\n\n\n*Line 2*\n\n\n';
+    const resultString = '\n\nNormal text *body text*\n*Line 2*\n\n\n';
 
-    expect(parser.htmlToMarkdown(testStringDoc, {}, 500)).toBe(resultString);
+    // When the document body is converted after the header is excluded.
+    const markdown = parser.htmlToMarkdown(testStringDoc, {}, 500);
+
+    // Then paragraph boundaries separate the lines without also counting the source newlines.
+    expect(markdown).toBe(resultString);
 });
 
 describe('Autolinked URL inside an incomplete markdown link', () => {
