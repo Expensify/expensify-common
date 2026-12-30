@@ -74,6 +74,23 @@ describe('Markdown media URL boundaries', () => {
         expect(parser.replace('!(https://example.com/image.png))')).toBe('<img src="https://example.com/image.png" />)');
     });
 
+    test.each([
+        ['video', '<video data-expensify-source="https://example.com/clip1).mp4" data-expensify-width="80">clip</video>', 'https://example.com/clip1%29.mp4'],
+        ['image', '<img src="https://example.com/a(b)c).png" alt="clip" data-expensify-width="80" />', 'https://example.com/a(b)c%29.png'],
+    ])('round-trips %s URL with an unmatched closing parenthesis', (_name, html, source) => {
+        const cache = {};
+        const markdown = parser.htmlToMarkdown(html, {
+            mediaAttributeCachingFn: (mediaSource, attrs) => {
+                cache[mediaSource] = attrs;
+            },
+        });
+        expect(markdown).toBe(`![clip](${source})`);
+        const result = parser.replace(markdown, {extras: {mediaAttributeCache: cache}});
+        expect(result).toContain(`="${source}"`);
+        expect(result).toContain('data-expensify-width="80"');
+        expect(parser.htmlToMarkdown(result)).toBe(markdown);
+    });
+
     test.each(['', ' text)'])('preserves an unmatched opening parenthesis before trailing text %s', (suffix) => {
         expect(parser.replace(`!(https://example.com/a(b.png)${suffix}`)).toBe(`<img src="https://example.com/a(b.png" />${suffix}`);
     });

@@ -279,6 +279,21 @@ function replaceHtmlElements(html: string, tag: AttachmentTag, replacement: (att
     return output.length ? output.concat(html.slice(outputStart)).join('') : html;
 }
 
+/** Encodes unmatched closing parentheses, which would otherwise end a Markdown media URL early. */
+function encodeUnmatchedClosingParentheses(url: string): string {
+    let unmatchedOpenParentheses = 0;
+    return url.replaceAll(/[()]/g, (parenthesis) => {
+        if (parenthesis === '(') {
+            unmatchedOpenParentheses++;
+        } else if (unmatchedOpenParentheses === 0) {
+            return '%29';
+        } else {
+            unmatchedOpenParentheses--;
+        }
+        return parenthesis;
+    });
+}
+
 function replaceMediaWithMarkdown(html: string, tag: 'img' | 'video', extras: Extras): string {
     const {attrCachingFn} = resolveAttributeCache(extras);
     return replaceHtmlElements(html, tag, (attributes, content) => {
@@ -287,20 +302,21 @@ function replaceMediaWithMarkdown(html: string, tag: 'img' | 'video', extras: Ex
             return undefined;
         }
 
+        const url = encodeUnmatchedClosingParentheses(source.value);
         const extraAttributes = attributes.slice(source.end);
         if (tag === 'video') {
             if (extraAttributes && typeof attrCachingFn === 'function') {
-                attrCachingFn(source.value, extraAttributes);
+                attrCachingFn(url, extraAttributes);
             }
-            return content ? `![${content}](${source.value})` : `!(${source.value})`;
+            return content ? `![${content}](${url})` : `!(${url})`;
         }
 
         const alt = findHtmlAttribute(extraAttributes, 'alt');
         if (extraAttributes && typeof attrCachingFn === 'function') {
             const cachedAttributes = (alt ? extraAttributes.slice(0, alt.start) + extraAttributes.slice(alt.end) : extraAttributes).trim();
-            attrCachingFn(source.value, cachedAttributes.endsWith('/') ? cachedAttributes.slice(0, -1).trimEnd() : cachedAttributes);
+            attrCachingFn(url, cachedAttributes.endsWith('/') ? cachedAttributes.slice(0, -1).trimEnd() : cachedAttributes);
         }
-        return alt?.value ? `![${alt.value}](${source.value})` : `!(${source.value})`;
+        return alt?.value ? `![${alt.value}](${url})` : `!(${url})`;
     });
 }
 
