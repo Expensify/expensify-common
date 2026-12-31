@@ -61,7 +61,7 @@ const PROTECTED_TAG_NAMES = new Set(['a', 'code', 'pre', 'video']);
 
 type ReplacementFn = (extras: Extras, ...matches: string[]) => string;
 type Replacement = ReplacementFn | string;
-type ProcessFn = (textToProcess: string, replacement: Replacement, shouldKeepRawInput: boolean, shouldEscapeText: boolean) => string;
+type ProcessFn = (textToProcess: string, replacement: Replacement, shouldKeepRawInput: boolean, shouldEscapeText: boolean, extras: Extras) => string;
 type TextRange = {start: number; end: number};
 type UrlCandidate = TextRange;
 type HostnameAnalysis = {isValid: boolean; validHostnamePrefixEnd?: number};
@@ -109,9 +109,12 @@ type TruncateOptions = {
 };
 
 const MARKDOWN_LINK_REGEX = new RegExp(`\\[((?:[^\\[\\]\\r\\n]*(?:\\[[^\\[\\]\\r\\n]*][^\\[\\]\\r\\n]*)*))]\\(${UrlPatterns.MARKDOWN_URL_REGEX}\\)(?![^<]*(<\\/pre>|<\\/code>))`, 'gi');
-const MARKDOWN_IMAGE_REGEX = new RegExp(`\\!(?:\\[([^\\][]*(?:\\[[^\\][]*][^\\][]*)*)])?\\(${UrlPatterns.MARKDOWN_URL_REGEX}\\)(?![^<]*(<\\/pre>|<\\/code>))`, 'gi');
+// The media scanner and the image and video patterns share this opener, so they always agree on where media starts.
+const MARKDOWN_MEDIA_START_PATTERN = '!(?:\\[([^\\][]*(?:\\[[^\\][]*][^\\][]*)*)])?\\(';
+const MARKDOWN_MEDIA_START_REGEX = new RegExp(MARKDOWN_MEDIA_START_PATTERN, 'g');
+const MARKDOWN_IMAGE_REGEX = new RegExp(`${MARKDOWN_MEDIA_START_PATTERN}${UrlPatterns.MARKDOWN_URL_REGEX}\\)(?![^<]*(<\\/pre>|<\\/code>))`, 'gi');
 const MARKDOWN_VIDEO_REGEX = new RegExp(
-    `\\!(?:\\[([^\\][]*(?:\\[[^\\][]*][^\\][]*)*)])?\\(((${UrlPatterns.MARKDOWN_URL_REGEX})\\.(?:${Constants.CONST.VIDEO_EXTENSIONS.join('|')}))\\)(?![^<]*(<\\/pre>|<\\/code>))`,
+    `${MARKDOWN_MEDIA_START_PATTERN}((${UrlPatterns.MARKDOWN_URL_REGEX})\\.(?:${Constants.CONST.VIDEO_EXTENSIONS.join('|')}))\\)(?![^<]*(<\\/pre>|<\\/code>))`,
     'gi',
 );
 const BOLD_MARKDOWN_REGEX =
@@ -119,6 +122,12 @@ const BOLD_MARKDOWN_REGEX =
 const STRIKETHROUGH_MARKDOWN_REGEX = /(?<!<[^>]*)\B~((?![\s~])[\s\S]*?[^\s~](?<!\s))~\B(?![^<]*>)(?![^<]*(<\/pre>|<\/code>|<\/a>|<\/video>))/g;
 
 const SLACK_SPAN_NEW_LINE_TAG = '<span class="c-mrkdwn__br" data-stringify-type="paragraph-break" style="box-sizing: inherit; display: block; height: unset;"></span>';
+
+const MEDIA_TAG_REGEX = /<(?:img|video)\b[^<>]*>/gi;
+
+// Stand in for the brackets of media tags. NUL characters prevent conflicts with user content.
+const MASKED_OPENING_BRACKET = `${String.fromCharCode(0)}o${String.fromCharCode(0)}`;
+const MASKED_CLOSING_BRACKET = `${String.fromCharCode(0)}c${String.fromCharCode(0)}`;
 
 // Preserve VirtualCFO chart blocks by matching the outer <VictoryChart> container.
 // This captures all nested Victory components and prevents markup escaping during conversion.
@@ -147,6 +156,15 @@ function restoreVictoryChartTags(text: string, tags: string[]): string {
         return text;
     }
     return text.replaceAll(VICTORY_CHART_PLACEHOLDER_PATTERN, (match, idx) => tags[Number(idx)] ?? match);
+}
+
+/** Hides the brackets inside media tags, so the link rule cannot pair a bracket from a media URL with one from the text. */
+function maskMediaTagBrackets(text: string): string {
+    return text.replaceAll(MEDIA_TAG_REGEX, (tag) => tag.replaceAll('[', MASKED_OPENING_BRACKET).replaceAll(']', MASKED_CLOSING_BRACKET));
+}
+
+function unmaskMediaTagBrackets(text: string): string {
+    return text.replaceAll(MASKED_OPENING_BRACKET, '[').replaceAll(MASKED_CLOSING_BRACKET, ']');
 }
 
 function resolveAttributeCache(extras?: Extras) {
@@ -278,6 +296,28 @@ function replaceHtmlElements(html: string, tag: AttachmentTag, replacement: (att
     return output.length ? output.concat(html.slice(outputStart)).join('') : html;
 }
 
+/**
+ * Encodes the unmatched parentheses of a media URL, so they cannot be mistaken for the ones that delimit it in Markdown.
+ * A parenthesis can also be an HTML entity here, because htmlToMarkdown decodes entities after it converts media.
+ */
+function encodeUnmatchedParentheses(url: string): string {
+    const parts = url.split(/([()]|&[#\w]+;?)/);
+    const unmatchedOpeningIndexes: number[] = [];
+    for (let index = 0; index < parts.length; index++) {
+        const character = Str.htmlDecode(parts[index]);
+        if (character === '(') {
+            unmatchedOpeningIndexes.push(index);
+            parts[index] = character;
+        } else if (character === ')') {
+            parts[index] = unmatchedOpeningIndexes.pop() === undefined ? '%29' : character;
+        }
+    }
+    for (const index of unmatchedOpeningIndexes) {
+        parts[index] = '%28';
+    }
+    return parts.join('');
+}
+
 function replaceMediaWithMarkdown(html: string, tag: 'img' | 'video', extras: Extras): string {
     const {attrCachingFn} = resolveAttributeCache(extras);
     return replaceHtmlElements(html, tag, (attributes, content) => {
@@ -286,20 +326,21 @@ function replaceMediaWithMarkdown(html: string, tag: 'img' | 'video', extras: Ex
             return undefined;
         }
 
+        const url = encodeUnmatchedParentheses(source.value);
         const extraAttributes = attributes.slice(source.end);
         if (tag === 'video') {
             if (extraAttributes && typeof attrCachingFn === 'function') {
-                attrCachingFn(source.value, extraAttributes);
+                attrCachingFn(url, extraAttributes);
             }
-            return content ? `![${content}](${source.value})` : `!(${source.value})`;
+            return content ? `![${content}](${url})` : `!(${url})`;
         }
 
         const alt = findHtmlAttribute(extraAttributes, 'alt');
         if (extraAttributes && typeof attrCachingFn === 'function') {
             const cachedAttributes = (alt ? extraAttributes.slice(0, alt.start) + extraAttributes.slice(alt.end) : extraAttributes).trim();
-            attrCachingFn(source.value, cachedAttributes.endsWith('/') ? cachedAttributes.slice(0, -1).trimEnd() : cachedAttributes);
+            attrCachingFn(url, cachedAttributes.endsWith('/') ? cachedAttributes.slice(0, -1).trimEnd() : cachedAttributes);
         }
-        return alt?.value ? `![${alt.value}](${source.value})` : `!(${source.value})`;
+        return alt?.value ? `![${alt.value}](${url})` : `!(${url})`;
     });
 }
 
@@ -604,6 +645,59 @@ function findUrlEndBeforeUnmatchedParenthesis(text: string, start: number, end: 
         }
     }
     return end;
+}
+
+/**
+ * Bounds media URLs before validating them, so URL punctuation cannot swallow the next Markdown construct.
+ * Index parentheses once rather than repeatedly matching the entire remaining chain of adjacent media.
+ */
+function replaceMarkdownMedia(text: string, regex: RegExp, extras: Extras, replacement: ReplacementFn): string {
+    if (text.search(MARKDOWN_MEDIA_START_REGEX) === -1) {
+        return text;
+    }
+
+    const closingParentheses = new Map<number, number>();
+    const protectedEnds = new Set<number>();
+    const pendingClosingParentheses: number[] = [];
+    let isBeforeProtectedTag = false;
+    for (let index = text.length - 1; index >= 0; index--) {
+        if (text[index] === '<') {
+            isBeforeProtectedTag = startsWithIgnoreCase(text, '</pre>', index) || startsWithIgnoreCase(text, '</code>', index);
+        } else if (text[index] === ')') {
+            pendingClosingParentheses.push(index);
+            if (isBeforeProtectedTag) {
+                protectedEnds.add(index + 1);
+            }
+        } else if (text[index] === '(') {
+            const end = pendingClosingParentheses.pop();
+            if (end !== undefined) {
+                closingParentheses.set(index, end);
+            }
+        }
+    }
+
+    const startRegex = new RegExp(MARKDOWN_MEDIA_START_REGEX);
+    const mediaRegex = new RegExp(regex.source, regex.flags.replace('g', 'y'));
+    const output: string[] = [];
+    let outputStart = 0;
+    for (let start = startRegex.exec(text); start; start = startRegex.exec(text)) {
+        const sourceStart = startRegex.lastIndex;
+        const candidateEnd = closingParentheses.get(sourceStart - 1);
+        // Fall back to the original text for an unpaired opener, preserving existing malformed-URL handling.
+        const candidate = candidateEnd === undefined ? text : text.slice(start.index, candidateEnd + 1);
+        mediaRegex.lastIndex = candidateEnd === undefined ? start.index : 0;
+        const match = mediaRegex.exec(candidate);
+        if (!match || protectedEnds.has(start.index + match[0].length)) {
+            // The label of rejected media can still contain valid media.
+            startRegex.lastIndex = start.index + 1;
+            continue;
+        }
+        const end = start.index + match[0].length;
+        output.push(text.slice(outputStart, start.index), replacement(extras, ...match));
+        outputStart = end;
+        startRegex.lastIndex = outputStart;
+    }
+    return output.length > 0 ? output.concat(text.slice(outputStart)).join('') : text;
 }
 
 /**
@@ -1325,7 +1419,8 @@ export default class ExpensiMark {
              */
             {
                 name: 'video',
-                regex: MARKDOWN_VIDEO_REGEX,
+                process: (textToProcess, replacement, _shouldKeepRawInput, _shouldEscapeText, extras) =>
+                    replaceMarkdownMedia(textToProcess, MARKDOWN_VIDEO_REGEX, extras, replacement as ReplacementFn),
                 /**
                  * @param extras - The extras object
                  * @param videoName - The first capture group - video name
@@ -1422,7 +1517,8 @@ export default class ExpensiMark {
              */
             {
                 name: 'image',
-                regex: MARKDOWN_IMAGE_REGEX,
+                process: (textToProcess, replacement, _shouldKeepRawInput, _shouldEscapeText, extras) =>
+                    replaceMarkdownMedia(textToProcess, MARKDOWN_IMAGE_REGEX, extras, replacement as ReplacementFn),
                 replacement: (extras, _match, imgAlt, imgSource) => {
                     const attrCache = resolveAttributeCache(extras).attrCache;
                     const extraAttrs = attrCache && attrCache[imgSource];
@@ -1443,7 +1539,8 @@ export default class ExpensiMark {
              */
             {
                 name: 'link',
-                process: (textToProcess, replacement) => this.modifyTextForUrlLinks(MARKDOWN_LINK_REGEX, textToProcess, replacement as ReplacementFn),
+                process: (textToProcess, replacement) =>
+                    unmaskMediaTagBrackets(this.modifyTextForUrlLinks(MARKDOWN_LINK_REGEX, maskMediaTagBrackets(textToProcess), replacement as ReplacementFn)),
                 replacement: (_extras, match, g1, g2) => {
                     if (!g1.trim()) {
                         return match;
@@ -2097,7 +2194,7 @@ export default class ExpensiMark {
 
             const replacement = shouldKeepRawInput && rule.rawInputReplacement ? rule.rawInputReplacement : rule.replacement;
             if ('process' in rule) {
-                replacedText = rule.process(replacedText, replacement, shouldKeepRawInput, shouldEscapeText);
+                replacedText = rule.process(replacedText, replacement, shouldKeepRawInput, shouldEscapeText, extras);
             } else {
                 replacedText = replaceTextWithExtras(replacedText, rule.regex, extras, replacement);
             }
